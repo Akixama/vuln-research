@@ -81,6 +81,18 @@ For open-ended hunting, especially AI-assisted, where the main waste is rediscov
 
 A candidate that survives goes through the "Verification bar" in `reporting.md` before it is called a finding.
 
+## Full-sweep audit of one target (note-and-continue)
+
+For a complete pass over a single program/contract, not an open-ended multi-target hunt. The goal is coverage you can stand behind, not stopping at the first interesting thing.
+
+- **Map before reading.** List every instruction/entry point and, for each, its authority gate (who can call) and whether it moves funds. One `grep` over the account structs (signers + role constraints) catches the classic missing-access-control bug fast and tells you where to spend time.
+- **Prioritise by freshness, then by money.** Read code changed *after the last audit* first (diff against the audit commit/date), then the fund-moving paths (payout, mint, burn, withdraw), then everything else. Auditors covered the old code; the new code is where a fresh bug lives.
+- **Note every candidate, then keep going — don't stop at the first.** Keep the ledger live: each lead gets a row and a verdict (open / rejected + reason), and you move on rather than tunnelling. A target with many audits usually yields *no* payable bug; finding that out cleanly across the whole surface is the deliverable, and a later subsystem may hold what the first did not.
+- **Reject out loud.** For each cleared path write *why* it's safe (the check that blocks it), not just "looks fine" — that's what makes the final "nothing qualified" credible and stops you re-checking the same code.
+- **Separate eligible from informational.** Permissionless-but-harmless triggers, privileged-only actions, and intended-economics quirks get logged as observations, not inflated into findings. Check them against the program's explicit out-of-scope list before writing anything up.
+- **Verify against the deployed artifact, cheaply.** A read-only RPC `getProgramAccounts` / account fetch settles "does this state actually exist on-chain" without any transaction — use it to confirm or kill a freeze/stranded-funds lead before building a PoC.
+- **Deliverable:** a coverage report — every subsystem, its verdict, the rejected candidates with reasons, and any observations — plus a PoC only for whatever (if anything) survived the verification bar.
+
 ## General PoC discipline (all target types)
 
 Prove the vulnerability, don't weaponize it:
