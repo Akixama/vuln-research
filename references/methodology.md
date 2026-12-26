@@ -30,6 +30,36 @@ Use this as a checklist generator, not a script to run top-to-bottom. Pick the s
 - Platform-specific: Android intent redirection/task hijacking, iOS keychain access control, biometric bypass via jailbreak/root detection gaps.
 - Server-side is usually where the real bugs are — the mobile client is often just a thinner, less-audited front end to the same API as the web app, so cross-check the web methodology above against mobile-only endpoints.
 
+## Desktop apps (Electron / webview)
+
+Electron apps bundle Chromium + Node.js, so the prize is **turning web content the app renders into Node.js API access** (`require('child_process').exec(...)` = RCE). The bug is almost never one flaw — it's a chain across the renderer's misconfigurations.
+
+**Testing setup**
+- Launch the target with `--remote-debugging-port=9222` and attach via the Chrome DevTools Protocol (CDP) to inspect the real renderer/background processes while you test.
+- Some apps block startup flags like `--remote-debugging-port` as dangerous. If the app doesn't enforce **ASAR integrity**, you can bypass that by tampering with the app bundle. With ASAR integrity on, the **Electron integrity fuse** has to be flipped first (tooling exists for this, e.g. the author's "Positron" fuse-patcher — bundle tampering is lab/your-own-install territory, not something to do to another user's machine).
+- First recon question for any Electron target: **does any window render attacker-influenceable content** (markdown/README/file preview, chat messages, "import", help pages) and **what are that window's `webPreferences`** (`nodeIntegration`, `contextIsolation`, `sandbox`)?
+
+**The canonical RCE chain** (real case: GitKraken file-preview RCE, P1, $1,500 — disclosed & fixed)
+1. **HTML/markup injection into a render surface.** The preview renders HTML. A `<iframe srcdoc="...">` slips content past a mis-scoped DOMPurify pass (sanitizer ran on the outer doc but the `srcdoc` document was a fresh, unsanitized context). `srcdoc` matters: it's a full independent document with its own window, but **same-origin with the parent**, so it can reach `parent`.
+2. **CSP bypass to get script execution.** Inline `<script>` was blocked, but CSP `script-src` allow-listed a third-party origin (`https://www.youtube.com`) for video embeds. That origin hosts a **JSONP endpoint** (`/oembed?callback=...`) that reflects the `callback` param into executable JS — so `<script src="https://www.youtube.com/oembed?callback=FOO">` runs `FOO(...)` under the app's CSP. Generalize: **any allow-listed origin with a JSONP/callback endpoint defeats `script-src`.**
+3. **Parent escape → Node.** `require` is `undefined` in the `srcdoc` iframe, but `parent.require` is a `function` — the main window had `nodeIntegration` on and `contextIsolation` **off**, and same-origin lets the iframe read `parent`. So `parent.require('child_process').exec(...)` executes system commands.
+4. **Encoding to survive the sink.** JSONP callbacks can't contain quotes (they break the URL), so strings are built with `String.fromCharCode(...)` — a generic trick for any quote-restricted injection point.
+
+**Remediation to cite:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`; real HTML sanitization on *every* render context including iframe `srcdoc`; and a tight CSP that doesn't allow-list script origins just to embed media (`script-src 'self'; frame-src https://www.youtube.com`). Each flaw alone looks minor — the report's strength is showing the chain.
+
+## AI / LLM-backed features (prompt injection)
+
+Any feature that pipes attacker-influenceable text into an LLM — summarizers, "explain this", AI replies, support bots, agent tools, RAG over user content — is an injection surface. The model reads text the human skims past, so the attack hides in the gap between **what the user sees** and **what the model ingests**.
+
+**Invisible prompt injection** (real cases: Gemini Gmail "summarize this email" phishing-text injection; Sider.ai / Chrome Summarizer API)
+- Hide instructions in content that renders invisible but stays in the DOM/text the model receives: `font-size:0`, `opacity:0`, white-on-white (`color:#fff`), zero-width Unicode characters, HTML comments, off-screen positioning.
+- **Highlight-to-summarize nuance**: `visibility:hidden` and `display:none` text often **isn't copied/selected** (so it won't reach a selection-based summarizer), and `color:transparent` leaves a visible gap. `font-size:0` and `opacity:0` are the reliable pair — invisible *and* carried along when the surrounding text is selected/copied.
+- Impact beyond text manipulation: injected **phishing content in the summary** (fake "your password is compromised, call this number"), injected **malicious links/API endpoints** that look like they came from the trusted source, or **translation hijack** (visible text in another language summarizes/translates to attacker content).
+
+**Prompt overdose** — a single hidden instruction usually loses to the weight of legitimate content; the model ignores it. Flooding the context with a large volume of *consistent* repeated injected text (dozens–hundreds of copies) overwhelms the model's attention and biases the output toward the attacker's payload. It's the difference between a PoC that gets refused and one that steers the model, and it even pushes past safety refusals (the healthcare "liquid nitrogen" PoC). This is a severity multiplier to note when a single injection "doesn't work."
+
+**Reporting angle**: demonstrate a concrete downstream harm (phishing text, malicious link, exfil, a tool-call an agent would execute), not just "I changed the summary." For scope: this is in-bounds for programs that ship an AI feature; the asset is the app's AI integration, and the injected content is the untrusted input — same discipline as any other injection class.
+
 ## Smart contracts (Solana & EVM)
 
 **Shared principles**
